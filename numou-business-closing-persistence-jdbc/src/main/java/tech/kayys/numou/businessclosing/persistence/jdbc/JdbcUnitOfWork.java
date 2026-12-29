@@ -48,7 +48,12 @@ public final class JdbcUnitOfWork implements UnitOfWork {
                 if (failure != null) {
                     throw new JdbcPersistenceException("Transaction marked rollback-only by nested work", failure);
                 }
-                connection.commit();
+                try {
+                    connection.commit();
+                } catch (SQLException commitFailure) {
+                    rollback(connection, commitFailure);
+                    throw new JdbcPersistenceException("JDBC transaction commit failed", commitFailure);
+                }
                 return result;
             } catch (RuntimeException | Error failure) {
                 rollback(connection, failure);
