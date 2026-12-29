@@ -22,6 +22,8 @@ class ClosingCalendarTest {
         assertEquals(2, second.revision());
         assertThrows(IllegalArgumentException.class, () -> calendar.revise(CalendarCadence.WEEKLY,
                 LocalDate.of(2026, 2, 1), ZoneId.of("Asia/Jakarta"), LocalDate.of(2026, 3, 1)));
+        assertThrows(IllegalArgumentException.class, () -> calendar.revise(CalendarCadence.WEEKLY,
+                LocalDate.of(2026, 4, 1), ZoneId.of("Asia/Jakarta"), LocalDate.of(2026, 4, 1)));
     }
 
     @Test
