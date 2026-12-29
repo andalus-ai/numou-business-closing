@@ -30,7 +30,7 @@ CREATE TABLE closing_period (
     period_id UUID NOT NULL PRIMARY KEY,
     tenant_id VARCHAR(200) NOT NULL,
     business_reference VARCHAR(300) NOT NULL,
-    calendar_id VARCHAR(200) NOT NULL,
+    calendar_id UUID NOT NULL,
     calendar_revision INTEGER NOT NULL,
     starts_on DATE NOT NULL,
     ends_before DATE NOT NULL,
