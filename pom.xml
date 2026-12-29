@@ -17,5 +17,6 @@
     <modules>
         <module>numou-business-closing-domain</module>
         <module>numou-business-closing-application</module>
+        <module>numou-business-closing-persistence-jdbc</module>
     </modules>
 </project>
