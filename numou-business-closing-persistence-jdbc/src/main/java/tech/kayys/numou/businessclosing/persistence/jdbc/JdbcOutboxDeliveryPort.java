@@ -32,7 +32,6 @@ public final class JdbcOutboxDeliveryPort implements OutboxDeliveryPort {
         if (maxAttempts < 1) throw new IllegalArgumentException("maxAttempts must be positive");
         Instant leaseUntil = now.plus(leaseDuration);
         try {
-            // Expired final attempts are terminalized before candidate selection.
             String exhaust = """
                     UPDATE business_closing_outbox
                        SET dead_lettered_at = ?, lease_token = NULL, leased_by = NULL, lease_until = NULL
@@ -55,12 +54,12 @@ public final class JdbcOutboxDeliveryPort implements OutboxDeliveryPort {
                            AND (lease_until IS NULL OR lease_until <= ?)
                            AND attempts < ?
                          ORDER BY available_at, created_at, event_id
-                         FOR UPDATE SKIP LOCKED
                          LIMIT ?
+                         FOR UPDATE SKIP LOCKED
                     )
                     UPDATE business_closing_outbox AS event
                        SET lease_token = gen_random_uuid(), leased_by = ?,
-                           lease_until = ?, attempts = attempts + 1
+                           lease_until = ?, attempts = event.attempts + 1
                       FROM candidates
                      WHERE event.event_id = candidates.event_id
                     RETURNING event.event_id, event.tenant_id, event.aggregate_type,

@@ -33,10 +33,6 @@ public final class DispatchOutboxBatch {
         for (OutboxMessage message : claimed) {
             try {
                 publisher.publish(message);
-                boolean acknowledged = unitOfWork.execute(() ->
-                        delivery.acknowledge(message.eventId(), message.leaseToken(), command.now()));
-                if (acknowledged) published++;
-                else lostLease++;
             } catch (RuntimeException publishFailure) {
                 String error = safeError(publishFailure);
                 Instant retryAt = command.now().plus(backoff(command.retryBase(), command.retryMax(),
@@ -45,7 +41,15 @@ public final class DispatchOutboxBatch {
                         message.leaseToken(), retryAt, error, command.now(), command.maxAttempts()));
                 if (scheduled) rescheduled++;
                 else lostLease++;
+                continue;
             }
+
+            // Keep acknowledgement failures separate from transport failures. If the
+            // database is unavailable after publish, let the lease expire and redeliver.
+            boolean acknowledged = unitOfWork.execute(() ->
+                    delivery.acknowledge(message.eventId(), message.leaseToken(), command.now()));
+            if (acknowledged) published++;
+            else lostLease++;
         }
         return new Result(claimed.size(), published, rescheduled, lostLease);
     }
