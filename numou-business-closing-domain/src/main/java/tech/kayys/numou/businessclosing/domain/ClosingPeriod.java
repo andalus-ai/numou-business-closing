@@ -23,16 +23,19 @@ public final class ClosingPeriod {
         this.revision = 0;
     }
 
-    public ClosingPeriodOpened open(String actorReference, Instant occurredAt) {
+    public ClosingPeriodOpened open(String actorReference, String correlationId,
+                                    String causationId, Instant occurredAt) {
         if (status != ClosingPeriodStatus.SCHEDULED) {
             throw new IllegalStateException("Only a scheduled period can be opened");
         }
         requireText(actorReference, "actorReference");
+        requireText(correlationId, "correlationId");
+        requireText(causationId, "causationId");
         Objects.requireNonNull(occurredAt, "occurredAt");
         status = ClosingPeriodStatus.OPEN;
         revision++;
         return new ClosingPeriodOpened(UUID.randomUUID(), tenantId, businessReference,
-                id, revision, actorReference, occurredAt, 1);
+                id, revision, actorReference, correlationId, causationId, occurredAt, 1);
     }
 
     public ClosingPeriodId id() { return id; }
