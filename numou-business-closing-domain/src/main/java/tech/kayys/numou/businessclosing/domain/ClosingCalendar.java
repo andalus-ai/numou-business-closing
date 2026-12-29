@@ -26,8 +26,8 @@ public final class ClosingCalendar {
     public ClosingCalendarRevision revise(CalendarCadence cadence, LocalDate anchorDate,
                                            ZoneId timeZone, LocalDate effectiveFrom) {
         Objects.requireNonNull(effectiveFrom, "effectiveFrom");
-        if (effectiveFrom.isBefore(currentRevision.effectiveFrom()))
-            throw new IllegalArgumentException("A revision cannot become effective before the current revision");
+        if (!effectiveFrom.isAfter(currentRevision.effectiveFrom()))
+            throw new IllegalArgumentException("A revision must become effective after the current revision");
         if (effectiveFrom.isBefore(anchorDate))
             throw new IllegalArgumentException("effectiveFrom cannot precede anchorDate");
         currentRevision = new ClosingCalendarRevision(currentRevision.revision() + 1,
