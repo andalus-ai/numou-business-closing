@@ -11,6 +11,8 @@ public record ClosingPeriodOpened(
         ClosingPeriodId periodId,
         long aggregateRevision,
         String actorReference,
+        String correlationId,
+        String causationId,
         Instant occurredAt,
         int schemaVersion) {
     public ClosingPeriodOpened {
@@ -19,6 +21,8 @@ public record ClosingPeriodOpened(
         requireText(businessReference, "businessReference");
         Objects.requireNonNull(periodId, "periodId");
         requireText(actorReference, "actorReference");
+        requireText(correlationId, "correlationId");
+        requireText(causationId, "causationId");
         Objects.requireNonNull(occurredAt, "occurredAt");
         if (aggregateRevision < 1 || schemaVersion < 1) {
             throw new IllegalArgumentException("Revision and schema version must be positive");
