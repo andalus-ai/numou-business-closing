@@ -15,11 +15,23 @@ public final class ClosingCalendar {
     public ClosingCalendar(CalendarId id, String tenantId, String businessReference, String name,
                            CalendarCadence cadence, LocalDate anchorDate, ZoneId timeZone,
                            LocalDate effectiveFrom) {
+        this(id, tenantId, businessReference, name,
+                new ClosingCalendarRevision(1, cadence, anchorDate, timeZone, effectiveFrom));
+    }
+
+    private ClosingCalendar(CalendarId id, String tenantId, String businessReference, String name,
+                            ClosingCalendarRevision currentRevision) {
         this.id = Objects.requireNonNull(id, "id");
         this.tenantId = requireText(tenantId, "tenantId");
         this.businessReference = requireText(businessReference, "businessReference");
         this.name = requireText(name, "name");
-        this.currentRevision = new ClosingCalendarRevision(1, cadence, anchorDate, timeZone, effectiveFrom);
+        this.currentRevision = Objects.requireNonNull(currentRevision, "currentRevision");
+    }
+
+    /** Persistence reconstitution. The supplied revision is immutable and already validated. */
+    public static ClosingCalendar reconstitute(CalendarId id, String tenantId, String businessReference,
+                                                String name, ClosingCalendarRevision currentRevision) {
+        return new ClosingCalendar(id, tenantId, businessReference, name, currentRevision);
     }
 
     /** Creates a new revision; it never mutates an already-issued revision value. */
