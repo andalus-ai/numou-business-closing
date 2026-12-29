@@ -34,7 +34,7 @@ public final class JdbcUnitOfWork implements UnitOfWork {
             try {
                 return work.get();
             } catch (RuntimeException | Error failure) {
-                rollbackOnly.compareAndSet(null, failure);
+                if (rollbackOnly.get() == null) rollbackOnly.set(failure);
                 throw failure;
             }
         }
