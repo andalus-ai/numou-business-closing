@@ -32,7 +32,8 @@ public final class OpenClosingPeriod {
             throw new SecurityException("Command tenant does not match trusted actor context");
         }
         return unitOfWork.execute(() -> {
-            Optional<Result> replay = idempotency.find(command.tenantId(), command.idempotencyKey());
+            Optional<Result> replay = idempotency.find(command.tenantId(), command.idempotencyKey(),
+                    command.requestFingerprint());
             if (replay.isPresent()) return replay.get();
 
             authorization.require(actor, "business-closing.period.open",
@@ -40,12 +41,14 @@ public final class OpenClosingPeriod {
 
             ClosingPeriod period = periods.getForUpdate(command.tenantId(), command.periodId())
                     .orElseThrow(() -> new IllegalArgumentException("Closing period not found"));
-            ClosingPeriodOpened event = period.open(actor.actorReference(), actor.correlationId(), command.idempotencyKey(), command.occurredAt());
+            ClosingPeriodOpened event = period.open(actor.actorReference(), actor.correlationId(),
+                    command.idempotencyKey(), command.occurredAt());
             periods.save(period, command.expectedRevision());
             outbox.append(event);
 
             Result result = new Result(period.id(), period.status().name(), period.revision());
-            idempotency.record(command.tenantId(), command.idempotencyKey(), result);
+            idempotency.record(command.tenantId(), command.idempotencyKey(),
+                    command.requestFingerprint(), result);
             return result;
         });
     }
@@ -58,6 +61,10 @@ public final class OpenClosingPeriod {
             if (expectedRevision < 0) throw new IllegalArgumentException("expectedRevision cannot be negative");
             if (idempotencyKey == null || idempotencyKey.isBlank()) throw new IllegalArgumentException("idempotencyKey required");
             Objects.requireNonNull(occurredAt);
+        }
+
+        public String requestFingerprint() {
+            return tenantId + "|" + periodId.value() + "|" + expectedRevision + "|" + occurredAt;
         }
     }
 
