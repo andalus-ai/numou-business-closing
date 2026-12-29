@@ -10,11 +10,12 @@ import java.util.function.Supplier;
 
 /**
  * Transaction boundary shared by JDBC repositories on the calling thread.
- * Nested calls join the outer transaction; only the outer boundary commits or rolls back.
+ * Nested calls join the outer transaction; a nested failure marks it rollback-only.
  */
 public final class JdbcUnitOfWork implements UnitOfWork {
     private final DataSource dataSource;
     private final ThreadLocal<Connection> current = new ThreadLocal<>();
+    private final ThreadLocal<Throwable> rollbackOnly = new ThreadLocal<>();
 
     public JdbcUnitOfWork(DataSource dataSource) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
@@ -29,13 +30,25 @@ public final class JdbcUnitOfWork implements UnitOfWork {
     @Override
     public <T> T execute(Supplier<T> work) {
         Objects.requireNonNull(work, "work");
-        if (current.get() != null) return work.get();
+        if (current.get() != null) {
+            try {
+                return work.get();
+            } catch (RuntimeException | Error failure) {
+                rollbackOnly.compareAndSet(null, failure);
+                throw failure;
+            }
+        }
         try (Connection connection = dataSource.getConnection()) {
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
             current.set(connection);
             try {
                 T result = work.get();
+                Throwable failure = rollbackOnly.get();
+                if (failure != null) {
+                    rollback(connection, failure);
+                    throw new JdbcPersistenceException("Transaction marked rollback-only by nested work", failure);
+                }
                 connection.commit();
                 return result;
             } catch (RuntimeException | Error failure) {
@@ -43,6 +56,7 @@ public final class JdbcUnitOfWork implements UnitOfWork {
                 throw failure;
             } finally {
                 current.remove();
+                rollbackOnly.remove();
                 try { connection.setAutoCommit(previousAutoCommit); }
                 catch (SQLException ignored) { /* connection is closed by try-with-resources */ }
             }
