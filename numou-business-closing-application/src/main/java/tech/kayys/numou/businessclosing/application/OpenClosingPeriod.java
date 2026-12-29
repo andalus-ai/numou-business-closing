@@ -40,7 +40,7 @@ public final class OpenClosingPeriod {
 
             ClosingPeriod period = periods.getForUpdate(command.tenantId(), command.periodId())
                     .orElseThrow(() -> new IllegalArgumentException("Closing period not found"));
-            ClosingPeriodOpened event = period.open(actor.actorReference(), command.occurredAt());
+            ClosingPeriodOpened event = period.open(actor.actorReference(), actor.correlationId(), command.idempotencyKey(), command.occurredAt());
             periods.save(period, command.expectedRevision());
             outbox.append(event);
 
