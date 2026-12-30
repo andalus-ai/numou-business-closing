@@ -63,3 +63,25 @@ leases; scheduled retries have no lease and a future `available_at`; ready pendi
 events have no lease and are due at the observation instant. Published events are
 excluded. Runtime-specific exporters, dashboards, alert thresholds, schedulers,
 and worker lifecycle management belong in deployment/runtime adapters.
+
+## Worker lifecycle orchestration
+
+The application module provides `OutboxWorker` as a synchronous, one-shot lifecycle
+coordinator around `DispatchOutboxBatch`. It owns no threads, scheduler, executor,
+clock, or transport. A host supplies `OutboxWorkerRuntime` for stop signaling,
+current time, interruptible idle waiting, and lifecycle notifications.
+
+The worker processes bounded batches using the configured lease, retry, and attempt
+limits. It waits only after an empty claim, then polls again when work was found.
+Graceful stop is observed between batches: an in-flight batch completes its publish
+and acknowledgement/retry handling before the worker transitions to STOPPED.
+Unexpected dispatch/runtime failures transition to FAILED; interruption transitions
+to STOPPED and is propagated to the host. A worker instance is intentionally
+one-shot; restart policy and process supervision belong to the runtime.
+
+Multiple worker instances may run concurrently. PostgreSQL row claiming with
+`FOR UPDATE SKIP LOCKED` and per-claim lease fencing remains the coordination
+mechanism. Each worker's batch size bounds its claim volume; the deployment controls
+the number of worker instances and therefore aggregate concurrency. This avoids
+introducing a framework-specific executor or hidden in-process thread pool into the
+application layer.
