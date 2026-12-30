@@ -69,6 +69,61 @@ class DispatchOutboxBatchTest {
         assertEquals(new DispatchOutboxBatch.Result(1, 0, 1, 0), result);
     }
 
+
+    @Test
+    void exposesHeartbeatAndRenewsLeaseDuringLongRunningPublish() {
+        UUID eventId = UUID.randomUUID();
+        UUID token = UUID.randomUUID();
+        AtomicInteger renewed = new AtomicInteger();
+        OutboxMessage message = message(eventId, token, 1);
+        OutboxDeliveryPort port = new OutboxDeliveryPort() {
+            @Override public List<OutboxMessage> claim(String worker, Instant now, Duration lease, int limit, int max) {
+                return List.of(message);
+            }
+            @Override public boolean acknowledge(UUID id, UUID lease, Instant at) { return true; }
+            @Override public boolean retry(UUID id, UUID lease, Instant at, String error, Instant failed, int max) {
+                fail("unexpected retry"); return false;
+            }
+            @Override public boolean renewLease(UUID id, UUID lease, Instant at, Duration duration) {
+                assertEquals(eventId, id);
+                assertEquals(token, lease);
+                assertEquals(NOW.plusSeconds(15), at);
+                assertEquals(Duration.ofSeconds(30), duration);
+                renewed.incrementAndGet();
+                return true;
+            }
+        };
+        OutboxEventPublisher publisher = new OutboxEventPublisher() {
+            @Override public void publish(OutboxMessage ignored) { fail("heartbeat-aware overload expected"); }
+            @Override public void publish(OutboxMessage value, OutboxLeaseHeartbeat heartbeat) {
+                assertTrue(heartbeat.renew(NOW.plusSeconds(15)));
+            }
+        };
+
+        DispatchOutboxBatch.Result result = useCase(port, publisher).handle(command());
+
+        assertEquals(1, renewed.get());
+        assertEquals(new DispatchOutboxBatch.Result(1, 1, 0, 0), result);
+    }
+
+    @Test
+    void doesNotPublishAnAlreadyExpiredClaim() {
+        OutboxMessage expired = new OutboxMessage(UUID.randomUUID(), "tenant-a", "CLOSING_PERIOD",
+                UUID.randomUUID(), 1, "ClosingPeriodOpened", 1, NOW, "actor-a", "correlation-a",
+                "cause-a", "{}", UUID.randomUUID(), "worker-a", NOW, 1);
+        AtomicInteger published = new AtomicInteger();
+        OutboxDeliveryPort port = new OutboxDeliveryPort() {
+            @Override public List<OutboxMessage> claim(String worker, Instant now, Duration lease, int limit, int max) {
+                return List.of(expired);
+            }
+            @Override public boolean acknowledge(UUID id, UUID lease, Instant at) { return false; }
+            @Override public boolean retry(UUID id, UUID lease, Instant at, String error, Instant failed, int max) { return false; }
+        };
+        DispatchOutboxBatch.Result result = useCase(port, ignored -> published.incrementAndGet()).handle(command());
+        assertEquals(0, published.get());
+        assertEquals(new DispatchOutboxBatch.Result(1, 0, 0, 1), result);
+    }
+
     private static DispatchOutboxBatch useCase(OutboxDeliveryPort port, OutboxEventPublisher publisher) {
         UnitOfWork uow = new UnitOfWork() {
             @Override public <T> T execute(Supplier<T> work) { return work.get(); }

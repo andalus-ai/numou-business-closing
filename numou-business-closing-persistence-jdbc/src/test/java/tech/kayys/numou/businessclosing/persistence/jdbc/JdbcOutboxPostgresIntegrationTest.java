@@ -123,6 +123,24 @@ class JdbcOutboxPostgresIntegrationTest {
                 firstTime.plusSeconds(12))));
     }
 
+
+    @Test
+    void renewalExtendsOnlyTheCurrentUnexpiredLease() {
+        UUID eventId = insertEvent("tenant-a");
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        var message = unitOfWork.execute(() -> delivery.claim("worker-a", now,
+                Duration.ofSeconds(10), 1, 5)).get(0);
+
+        assertTrue(unitOfWork.execute(() -> delivery.renewLease(eventId, message.leaseToken(),
+                now.plusSeconds(5), Duration.ofSeconds(20))));
+        assertFalse(unitOfWork.execute(() -> delivery.renewLease(eventId, UUID.randomUUID(),
+                now.plusSeconds(6), Duration.ofSeconds(20))));
+        assertFalse(unitOfWork.execute(() -> delivery.renewLease(eventId, message.leaseToken(),
+                now.plusSeconds(26), Duration.ofSeconds(20))));
+        assertFalse(unitOfWork.execute(() -> delivery.acknowledge(eventId, message.leaseToken(),
+                now.plusSeconds(27))));
+    }
+
     @Test
     void retryExhaustionMovesEventToDeadLetterAndReplayIsAuditedAtomically() throws Exception {
         UUID eventId = insertEvent("tenant-a");

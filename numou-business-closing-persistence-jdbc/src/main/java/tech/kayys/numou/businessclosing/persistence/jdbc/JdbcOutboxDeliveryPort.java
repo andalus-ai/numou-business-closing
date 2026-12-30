@@ -97,11 +97,13 @@ public final class JdbcOutboxDeliveryPort implements OutboxDeliveryPort {
                        last_error = NULL
                  WHERE event_id = ? AND lease_token = ?
                    AND published_at IS NULL AND dead_lettered_at IS NULL
+                   AND lease_until > ?
                 """;
         try (PreparedStatement statement = unitOfWork.connection().prepareStatement(sql)) {
             statement.setTimestamp(1, Timestamp.from(publishedAt));
             statement.setObject(2, eventId);
             statement.setObject(3, leaseToken);
+            statement.setTimestamp(4, Timestamp.from(publishedAt));
             return statement.executeUpdate() == 1;
         } catch (SQLException failure) {
             throw new JdbcPersistenceException("Unable to acknowledge outbox event", failure);
@@ -124,6 +126,7 @@ public final class JdbcOutboxDeliveryPort implements OutboxDeliveryPort {
                        lease_token = NULL, leased_by = NULL, lease_until = NULL
                  WHERE event_id = ? AND lease_token = ?
                    AND published_at IS NULL AND dead_lettered_at IS NULL
+                   AND lease_until > ?
                 """;
         try (PreparedStatement statement = unitOfWork.connection().prepareStatement(sql)) {
             statement.setTimestamp(1, Timestamp.from(availableAt));
@@ -132,9 +135,36 @@ public final class JdbcOutboxDeliveryPort implements OutboxDeliveryPort {
             statement.setTimestamp(4, Timestamp.from(failedAt));
             statement.setObject(5, eventId);
             statement.setObject(6, leaseToken);
+            statement.setTimestamp(7, Timestamp.from(failedAt));
             return statement.executeUpdate() == 1;
         } catch (SQLException failure) {
             throw new JdbcPersistenceException("Unable to schedule outbox retry", failure);
+        }
+    }
+
+
+    @Override
+    public boolean renewLease(UUID eventId, UUID leaseToken, Instant now, Duration leaseDuration) {
+        Objects.requireNonNull(eventId, "eventId");
+        Objects.requireNonNull(leaseToken, "leaseToken");
+        Objects.requireNonNull(now, "now");
+        positive(leaseDuration, "leaseDuration");
+        Instant leaseUntil = now.plus(leaseDuration);
+        String sql = """
+                UPDATE business_closing_outbox
+                   SET lease_until = ?
+                 WHERE event_id = ? AND lease_token = ?
+                   AND published_at IS NULL AND dead_lettered_at IS NULL
+                   AND lease_until > ?
+                """;
+        try (PreparedStatement statement = unitOfWork.connection().prepareStatement(sql)) {
+            statement.setTimestamp(1, Timestamp.from(leaseUntil));
+            statement.setObject(2, eventId);
+            statement.setObject(3, leaseToken);
+            statement.setTimestamp(4, Timestamp.from(now));
+            return statement.executeUpdate() == 1;
+        } catch (SQLException failure) {
+            throw new JdbcPersistenceException("Unable to renew outbox lease", failure);
         }
     }
 

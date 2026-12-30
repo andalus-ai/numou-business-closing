@@ -85,3 +85,19 @@ mechanism. Each worker's batch size bounds its claim volume; the deployment cont
 the number of worker instances and therefore aggregate concurrency. This avoids
 introducing a framework-specific executor or hidden in-process thread pool into the
 application layer.
+
+
+## Lease renewal for long-running publishers
+
+The delivery port supports token-fenced lease renewal. Renewal succeeds only while
+the event is unpublished, not dead-lettered, the supplied token is current, and the
+existing lease is still live at the supplied instant. Renewal extends the lease
+from that instant without changing the token; an expired lease cannot be revived.
+
+The heartbeat-aware publisher overload preserves the original single-argument
+method for compatibility. Long-running transport adapters may override the overload
+and call the supplied heartbeat during transport-supported progress callbacks. A
+false heartbeat result means ownership has been lost and the transport must stop.
+The application does not create a renewal thread or claim it can cancel a blocked
+synchronous publisher. Configure transport delivery deadlines and heartbeat cadence
+in the runtime/transport adapter, leaving enough lease margin for database latency.
