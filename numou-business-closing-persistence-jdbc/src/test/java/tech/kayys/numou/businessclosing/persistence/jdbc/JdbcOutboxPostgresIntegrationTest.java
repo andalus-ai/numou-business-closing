@@ -9,11 +9,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import org.postgresql.ds.PGSimpleDataSource;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -162,18 +159,20 @@ class JdbcOutboxPostgresIntegrationTest {
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            var first = executor.submit(() -> new JdbcUnitOfWork(dataSource).execute(() ->
-                    new JdbcDeadLetterOutboxPort(new JdbcUnitOfWork(dataSource)).replay(
-                            "tenant-a", eventId, "operator-a", "first request", now.plusSeconds(60))));
-            var second = executor.submit(() -> new JdbcUnitOfWork(dataSource).execute(() ->
-                    new JdbcDeadLetterOutboxPort(new JdbcUnitOfWork(dataSource)).replay(
-                            "tenant-a", eventId, "operator-b", "second request", now.plusSeconds(60))));
+            var first = executor.submit(() -> replayAs(eventId, "operator-a", "first request", now.plusSeconds(60)));
+            var second = executor.submit(() -> replayAs(eventId, "operator-b", "second request", now.plusSeconds(60)));
             assertEquals(1, (first.get() ? 1 : 0) + (second.get() ? 1 : 0));
         } finally {
             executor.shutdownNow();
         }
         assertEquals(1, replayAuditCount(eventId));
         assertEquals(1, replayCount(eventId));
+    }
+
+    private boolean replayAs(UUID eventId, String actor, String reason, Instant at) {
+        JdbcUnitOfWork workerUnitOfWork = new JdbcUnitOfWork(dataSource);
+        JdbcDeadLetterOutboxPort workerPort = new JdbcDeadLetterOutboxPort(workerUnitOfWork);
+        return workerUnitOfWork.execute(() -> workerPort.replay("tenant-a", eventId, actor, reason, at));
     }
 
     private UUID insertEvent(String tenantId) {
