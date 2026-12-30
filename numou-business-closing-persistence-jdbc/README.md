@@ -4,7 +4,7 @@ Framework-neutral JDBC adapters for the business-closing application ports.
 
 ## Transaction contract
 
-All repository and outbox calls must execute inside `JdbcUnitOfWork.execute(...)`.
+All repository, outbox, and delivery calls must execute inside `JdbcUnitOfWork.execute(...)`.
 They share one connection and never commit independently. Nested calls join the
 outer transaction; a nested failure marks it rollback-only. The host supplies a
 `DataSource` and applies the ordered SQL migrations in this module.
@@ -12,6 +12,8 @@ outer transaction; a nested failure marks it rollback-only. The host supplies a
 ## Concurrency and retry behavior
 
 - Calendar writes compare `storage_revision` and increment it atomically.
+- Calendar provisioning inserts the calendar root and initial immutable schedule
+  revision in the same transaction. Duplicate tenant/calendar identities fail.
 - Calendar schedule revisions are append-only rows keyed by tenant/calendar/revision.
 - Period generation uses a unique key per tenant/calendar/schedule-revision/start-date.
   Concurrent retries converge on the canonical stored row. A conflicting interval
@@ -19,12 +21,22 @@ outer transaction; a nested failure marks it rollback-only. The host supplies a
 - Period lifecycle writes lock the tenant-scoped row and compare
   `aggregate_revision`; the aggregate revision advances exactly once per transition.
 - `JdbcOutboxPort` inserts the versioned event in the same transaction as the
-  aggregate update. The outbox unique key protects against duplicate event writes
-  for one aggregate revision and event type.
+  aggregate update.
+- `JdbcOutboxDeliveryPort` claims rows with PostgreSQL `FOR UPDATE SKIP LOCKED`,
+  assigns a per-claim fencing token, and increments attempts atomically.
+- Acknowledgement and retry require the current lease token; stale workers cannot
+  mutate a row after a later worker has reclaimed it.
+- Retry scheduling uses capped exponential backoff. Exhausted rows are retained
+  with `dead_lettered_at` and `last_error` for operator inspection/replay.
+- Delivery is at-least-once. A crash after external publish but before acknowledgement
+  can cause redelivery; downstream consumers must deduplicate by event ID.
+- `JdbcIdempotencyPort` stores typed open-period results under a tenant/operation/key
+  uniqueness boundary. Reusing a key with a different request fingerprint fails.
 
 ## Scope and runtime integration
 
 The adapter intentionally does not choose a JDBC driver, pool, migration framework,
-or application runtime. Calendar creation/provisioning remains a separate workflow.
-An outbox publisher/lease protocol is deliberately not implemented here; this module
-only guarantees atomic event persistence with the aggregate change.
+or application runtime. The host schedules `DispatchOutboxBatch` and provides a
+transport-specific `OutboxEventPublisher`. Delivery methods participate in the
+caller's unit of work; publishing itself deliberately occurs outside a database
+transaction.
