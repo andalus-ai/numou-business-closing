@@ -24,6 +24,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutorService;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -78,7 +79,8 @@ class JdbcOutboxPostgresIntegrationTest {
         UUID eventId = insertEvent("tenant-a");
         CountDownLatch firstClaimed = new CountDownLatch(1);
         CountDownLatch releaseFirst = new CountDownLatch(1);
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
             var first = executor.submit(() -> unitOfWork.execute(() -> {
                 List<?> claimed = delivery.claim("worker-a", Instant.parse("2026-01-01T00:00:00Z"),
                         Duration.ofMinutes(1), 1, 5);
@@ -93,15 +95,17 @@ class JdbcOutboxPostgresIntegrationTest {
                 return claimed;
             }));
             assertTrue(firstClaimed.await(10, TimeUnit.SECONDS));
-            List<?> second = new JdbcUnitOfWork(dataSource).execute(() ->
-                    new JdbcOutboxDeliveryPort(new JdbcUnitOfWork(dataSource)).claim(
-                            "worker-b", Instant.parse("2026-01-01T00:00:01Z"),
-                            Duration.ofMinutes(1), 1, 5));
+            JdbcUnitOfWork secondUnitOfWork = new JdbcUnitOfWork(dataSource);
+            JdbcOutboxDeliveryPort secondDelivery = new JdbcOutboxDeliveryPort(secondUnitOfWork);
+            List<?> second = secondUnitOfWork.execute(() -> secondDelivery.claim(
+                    "worker-b", Instant.parse("2026-01-01T00:00:01Z"),
+                    Duration.ofMinutes(1), 1, 5));
             assertTrue(second.isEmpty(), "second worker must skip the row locked by worker-a");
             releaseFirst.countDown();
             first.get(10, TimeUnit.SECONDS);
         } finally {
             releaseFirst.countDown();
+            executor.shutdownNow();
         }
         assertEquals(1, attempts(eventId));
     }
@@ -111,7 +115,7 @@ class JdbcOutboxPostgresIntegrationTest {
         UUID eventId = insertEvent("tenant-a");
         Instant firstTime = Instant.parse("2026-01-01T00:00:00Z");
         var first = unitOfWork.execute(() -> delivery.claim("worker-a", firstTime,
-                Duration.ofSeconds(10), 1, 5)).getFirst();
+                Duration.ofSeconds(10), 1, 5)).get(0);
         var second = unitOfWork.execute(() -> delivery.claim("worker-b", firstTime.plusSeconds(11),
                 Duration.ofSeconds(10), 1, 5)).getFirst();
 
@@ -164,6 +168,8 @@ class JdbcOutboxPostgresIntegrationTest {
                     new JdbcDeadLetterOutboxPort(new JdbcUnitOfWork(dataSource)).replay(
                             "tenant-a", eventId, "operator-b", "second request", now.plusSeconds(60))));
             assertEquals(1, (first.get() ? 1 : 0) + (second.get() ? 1 : 0));
+        } finally {
+            executor.shutdownNow();
         }
         assertEquals(1, replayAuditCount(eventId));
         assertEquals(1, replayCount(eventId));
