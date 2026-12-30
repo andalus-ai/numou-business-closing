@@ -1,19 +1,65 @@
+# JDBC persistence adapter
+
+Framework-neutral JDBC adapters for the business-closing application ports.
+
+## Transaction contract
+
+All repository, outbox, delivery and dead-letter calls must execute inside `JdbcUnitOfWork.execute(...)`.
+They share one connection and never commit independently. Nested calls join the
+outer transaction; a nested failure marks it rollback-only. The host supplies a
+`DataSource` and applies the ordered SQL migrations in this module.
+
+## Concurrency and retry behavior
+
+- Calendar writes compare `storage_revision` and increment it atomically.
+- Calendar provisioning inserts the calendar root and initial immutable schedule
+  revision in the same transaction. Duplicate tenant/calendar identities fail.
+- Calendar schedule revisions are append-only rows keyed by tenant/calendar/revision.
+- Period generation uses a unique key per tenant/calendar/schedule-revision/start-date.
+  Concurrent retries converge on the canonical stored row. A conflicting interval
+  definition for that key fails explicitly.
+- Period lifecycle writes lock the tenant-scoped row and compare
+  `aggregate_revision`; the aggregate revision advances exactly once per transition.
+- `JdbcOutboxPort` inserts the versioned event in the same transaction as the
+  aggregate update.
+- `JdbcOutboxDeliveryPort` claims rows with PostgreSQL `FOR UPDATE SKIP LOCKED`,
+  assigns a per-claim fencing token, and increments attempts atomically.
+- Acknowledgement and retry require the current lease token; stale workers cannot
+  mutate a row after a later worker has reclaimed it.
+- Retry scheduling uses capped exponential backoff. Exhausted rows are retained
+  with `dead_lettered_at` and `last_error`.
+- `JdbcDeadLetterOutboxPort` lists failures within a tenant and supports audited,
+  authorized replay. Replay resets the attempt budget but retains the prior attempt
+  count, actor, reason and timestamp in an immutable audit row.
+- Delivery is at-least-once. A crash after external publish but before acknowledgement
+  can cause redelivery; downstream consumers must deduplicate by event ID.
+- `JdbcIdempotencyPort` stores typed open-period results under a tenant/operation/key
+  uniqueness boundary. Reusing a key with a different request fingerprint fails.
+
+## Scope and runtime integration
+
+The adapter intentionally does not choose a JDBC driver, pool, migration framework,
+or application runtime. The host schedules `DispatchOutboxBatch` and provides a
+transport-specific `OutboxEventPublisher`. Delivery methods participate in the
+caller's unit of work; publishing itself deliberately occurs outside a database
+transaction.
 
 ## Outbox operational metrics
 
-The application exposes a read-only, tenant-scoped metrics query through
-`GetOutboxOperationalMetrics`. The JDBC adapter returns payload-free aggregate counts for
-ready pending events, active leases, scheduled retries, dead letters, and expired leases,
-plus the oldest unpublished event creation time and next scheduled retry time. The caller
-supplies the observation instant so tests and operational snapshots do not depend on a
-hidden system clock. The query requires the
-`business-closing.outbox.metrics.read` authorization action and rejects tenant mismatches
-before persistence is accessed.
+`JdbcOutboxMetricsPort` provides a read-only, tenant-scoped aggregate snapshot for
+`GetOutboxOperationalMetrics`. It classifies ready pending events, active leases,
+scheduled retries, dead letters, and expired leases, and reports the oldest
+unpublished event creation time and next scheduled retry time.
 
-Metric states are mutually exclusive: an expired lease is counted separately from an
-active lease; a retry-scheduled event has no active lease and a future `available_at`; a
-ready pending event has no lease and is due at the observation instant. Published events
-are excluded. No payload, correlation metadata, or raw delivery error is exposed by this
-projection. Runtime-specific exporters, dashboards, alert thresholds, schedulers, and
-worker lifecycle management belong in deployment/runtime adapters rather than this
-framework-neutral application module.
+The application query requires the
+`business-closing.outbox.metrics.read` authorization action and rejects tenant
+mismatches before persistence is accessed. The caller supplies the observation
+instant, making snapshots deterministic and avoiding a hidden system clock. The
+projection does not expose event payloads, correlation metadata, or raw delivery
+errors.
+
+Metric states are mutually exclusive: expired leases are separate from active
+leases; scheduled retries have no lease and a future `available_at`; ready pending
+events have no lease and are due at the observation instant. Published events are
+excluded. Runtime-specific exporters, dashboards, alert thresholds, schedulers,
+and worker lifecycle management belong in deployment/runtime adapters.
