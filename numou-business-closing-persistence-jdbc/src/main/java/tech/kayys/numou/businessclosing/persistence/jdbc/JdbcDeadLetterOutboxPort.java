@@ -108,4 +108,47 @@ public final class JdbcDeadLetterOutboxPort implements DeadLetterOutboxPort {
     private static void requireText(String value, String name) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " is required");
     }
+}        String replay = """
+                WITH target AS MATERIALIZED (
+                    SELECT event_id, tenant_id, attempts
+                      FROM business_closing_outbox
+                     WHERE tenant_id = ? AND event_id = ? AND published_at IS NULL
+                       AND dead_lettered_at IS NOT NULL AND lease_token IS NULL
+                     FOR UPDATE
+                ),
+                replayed AS (
+                    UPDATE business_closing_outbox AS event
+                       SET dead_lettered_at = NULL, available_at = ?, attempts = 0,
+                           replay_count = replay_count + 1, last_error = NULL,
+                           lease_token = NULL, leased_by = NULL, lease_until = NULL
+                      FROM target
+                     WHERE event.event_id = target.event_id AND event.tenant_id = target.tenant_id
+                    RETURNING event.event_id, event.tenant_id, event.replay_count,
+                              target.attempts AS previous_attempts
+                )
+                INSERT INTO business_closing_outbox_replay_audit
+                    (event_id, tenant_id, replay_count, actor_reference, reason,
+                     previous_attempts, requested_at)
+                SELECT event_id, tenant_id, replay_count, ?, ?, previous_attempts, ?
+                  FROM replayed
+                RETURNING audit_id
+                """;
+        try (PreparedStatement statement = unitOfWork.connection().prepareStatement(replay)) {
+            statement.setString(1, tenantId);
+            statement.setObject(2, eventId);
+            statement.setTimestamp(3, Timestamp.from(requestedAt));
+            statement.setString(4, actorReference);
+            statement.setString(5, reason);
+            statement.setTimestamp(6, Timestamp.from(requestedAt));
+            try (ResultSet row = statement.executeQuery()) {
+                return row.next();
+            }
+        } catch (SQLException failure) {
+            throw new JdbcPersistenceException("Unable to replay dead-letter outbox event", failure);
+        }
+    }
+
+    private static void requireText(String value, String name) {
+        if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " is required");
+    }
 }
