@@ -4,7 +4,7 @@ Framework-neutral JDBC adapters for the business-closing application ports.
 
 ## Transaction contract
 
-All repository, outbox, and delivery calls must execute inside `JdbcUnitOfWork.execute(...)`.
+All repository, outbox, delivery and dead-letter calls must execute inside `JdbcUnitOfWork.execute(...)`.
 They share one connection and never commit independently. Nested calls join the
 outer transaction; a nested failure marks it rollback-only. The host supplies a
 `DataSource` and applies the ordered SQL migrations in this module.
@@ -27,7 +27,10 @@ outer transaction; a nested failure marks it rollback-only. The host supplies a
 - Acknowledgement and retry require the current lease token; stale workers cannot
   mutate a row after a later worker has reclaimed it.
 - Retry scheduling uses capped exponential backoff. Exhausted rows are retained
-  with `dead_lettered_at` and `last_error` for operator inspection/replay.
+  with `dead_lettered_at` and `last_error`.
+- `JdbcDeadLetterOutboxPort` lists failures within a tenant and supports audited,
+  authorized replay. Replay resets the attempt budget but retains the prior attempt
+  count, actor, reason and timestamp in an immutable audit row.
 - Delivery is at-least-once. A crash after external publish but before acknowledgement
   can cause redelivery; downstream consumers must deduplicate by event ID.
 - `JdbcIdempotencyPort` stores typed open-period results under a tenant/operation/key
