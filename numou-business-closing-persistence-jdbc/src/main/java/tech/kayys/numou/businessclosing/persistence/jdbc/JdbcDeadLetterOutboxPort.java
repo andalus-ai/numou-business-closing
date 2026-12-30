@@ -60,55 +60,9 @@ public final class JdbcDeadLetterOutboxPort implements DeadLetterOutboxPort {
         requireText(actorReference, "actorReference");
         requireText(reason, "reason");
         Objects.requireNonNull(requestedAt, "requestedAt");
-        String update = """
-                UPDATE business_closing_outbox
-                   SET dead_lettered_at = NULL, available_at = ?, attempts = 0,
-                       replay_count = replay_count + 1, last_error = NULL,
-                       lease_token = NULL, leased_by = NULL, lease_until = NULL
-                 WHERE tenant_id = ? AND event_id = ? AND published_at IS NULL
-                   AND dead_lettered_at IS NOT NULL
-                   AND lease_token IS NULL
-                RETURNING replay_count, attempts
-                """;
-        try (PreparedStatement statement = unitOfWork.connection().prepareStatement(update)) {
-            statement.setTimestamp(1, Timestamp.from(requestedAt));
-            statement.setString(2, tenantId);
-            statement.setObject(3, eventId);
-            try (ResultSet row = statement.executeQuery()) {
-                if (!row.next()) return false;
-                int replayCount = row.getInt("replay_count");
-                // attempts is reset for a fresh delivery budget; the audit retains the
-                // terminal attempt count captured immediately before this update.
-                String audit = """
-                        INSERT INTO business_closing_outbox_replay_audit
-                            (event_id, tenant_id, replay_count, actor_reference, reason,
-                             previous_attempts, requested_at)
-                        SELECT event_id, tenant_id, ?, ?, ?, attempts, ?
-                          FROM business_closing_outbox
-                         WHERE event_id = ? AND tenant_id = ?
-                        """;
-                // The event update and audit insert share the same UnitOfWork. The
-                // previous attempt count is read from the terminal audit snapshot below.
-                try (PreparedStatement auditStatement = unitOfWork.connection().prepareStatement(audit)) {
-                    auditStatement.setInt(1, replayCount);
-                    auditStatement.setString(2, actorReference);
-                    auditStatement.setString(3, reason);
-                    auditStatement.setTimestamp(4, Timestamp.from(requestedAt));
-                    auditStatement.setObject(5, eventId);
-                    auditStatement.setString(6, tenantId);
-                    auditStatement.executeUpdate();
-                }
-                return true;
-            }
-        } catch (SQLException failure) {
-            throw new JdbcPersistenceException("Unable to replay dead-letter outbox event", failure);
-        }
-    }
-
-    private static void requireText(String value, String name) {
-        if (value == null || value.isBlank()) throw new IllegalArgumentException(name + " is required");
-    }
-}        String replay = """
+        // Lock and capture the terminal attempt count before resetting the delivery
+        // budget. Updating the event and inserting its audit evidence are one statement.
+        String sql = """
                 WITH target AS MATERIALIZED (
                     SELECT event_id, tenant_id, attempts
                       FROM business_closing_outbox
@@ -133,7 +87,7 @@ public final class JdbcDeadLetterOutboxPort implements DeadLetterOutboxPort {
                   FROM replayed
                 RETURNING audit_id
                 """;
-        try (PreparedStatement statement = unitOfWork.connection().prepareStatement(replay)) {
+        try (PreparedStatement statement = unitOfWork.connection().prepareStatement(sql)) {
             statement.setString(1, tenantId);
             statement.setObject(2, eventId);
             statement.setTimestamp(3, Timestamp.from(requestedAt));
