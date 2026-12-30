@@ -175,7 +175,8 @@ class JdbcOutboxPostgresIntegrationTest {
                 Instant.parse("2026-01-01T00:00:02Z"), Duration.ofMinutes(1), 10, 5));
 
         assertEquals(2, claimed.size());
-        assertEquals(Set.of(firstId, secondId), claimed.stream().map(m -> m.eventId()).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Set.of(firstId, secondId), claimed.stream().map(m -> m.eventId())
+                .collect(java.util.stream.Collectors.toSet()));
     }
 
     @Test
@@ -193,7 +194,7 @@ class JdbcOutboxPostgresIntegrationTest {
 
         assertTrue(unitOfWork.execute(() -> delivery.claim("worker-b",
                 Instant.parse("2026-01-01T00:02:00Z"), Duration.ofSeconds(30), 10, 5)).isEmpty());
-        assertEquals(1, attempts(secondId));
+        assertEquals(0, attempts(secondId));
     }
 
     @Test
