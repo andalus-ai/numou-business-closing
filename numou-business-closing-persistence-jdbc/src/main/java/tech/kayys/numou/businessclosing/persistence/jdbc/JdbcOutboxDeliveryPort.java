@@ -47,12 +47,29 @@ public final class JdbcOutboxDeliveryPort implements OutboxDeliveryPort {
 
             String sql = """
                     WITH candidates AS (
-                        SELECT event_id
-                          FROM business_closing_outbox
-                         WHERE published_at IS NULL AND dead_lettered_at IS NULL
+                        SELECT event_scope.event_id
+                          FROM business_closing_outbox AS event_scope
+                         WHERE event_scope.published_at IS NULL AND dead_lettered_at IS NULL
                            AND available_at <= ?
                            AND (lease_until IS NULL OR lease_until <= ?)
                            AND attempts < ?
+                           -- Do not overtake an earlier unpublished event for this aggregate.
+                           -- Dead-lettered predecessors intentionally block the stream until replay.
+                           AND NOT EXISTS (
+                               SELECT 1
+                                 FROM business_closing_outbox AS predecessor
+                                WHERE predecessor.tenant_id = event_scope.tenant_id
+                                  AND predecessor.aggregate_type = event_scope.aggregate_type
+                                  AND predecessor.aggregate_id = event_scope.aggregate_id
+                                  AND predecessor.published_at IS NULL
+                                  AND (
+                                      predecessor.aggregate_revision < event_scope.aggregate_revision
+                                      OR (predecessor.aggregate_revision = event_scope.aggregate_revision
+                                          AND (predecessor.created_at < event_scope.created_at
+                                               OR (predecessor.created_at = event_scope.created_at
+                                                   AND predecessor.event_id < event_scope.event_id)))
+                                  )
+                           )
                          ORDER BY available_at, created_at, event_id
                          LIMIT ?
                          FOR UPDATE SKIP LOCKED

@@ -17,6 +17,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -46,7 +47,8 @@ class JdbcOutboxPostgresIntegrationTest {
                 "V2__closing_period_lifecycle_outbox.sql",
                 "V3__calendar_provisioning_idempotency.sql",
                 "V4__outbox_delivery_leases.sql",
-                "V5__dead_letter_operations.sql")) {
+                "V5__dead_letter_operations.sql",
+                "V6__outbox_aggregate_ordering.sql")) {
             String resource = "/db/migration/" + migration;
             String sql;
             try (var stream = JdbcOutboxPostgresIntegrationTest.class.getResourceAsStream(resource)) {
@@ -142,6 +144,59 @@ class JdbcOutboxPostgresIntegrationTest {
     }
 
     @Test
+    void aggregateEventsAreDeliveredInRevisionOrder() {
+        UUID aggregateId = UUID.randomUUID();
+        UUID firstId = insertAggregateEvent("tenant-a", aggregateId, 1,
+                Instant.parse("2026-01-01T00:00:00Z"));
+        UUID secondId = insertAggregateEvent("tenant-a", aggregateId, 2,
+                Instant.parse("2026-01-01T00:00:01Z"));
+
+        var firstClaim = unitOfWork.execute(() -> delivery.claim("worker-a",
+                Instant.parse("2026-01-01T00:00:02Z"), Duration.ofMinutes(1), 10, 5));
+        assertEquals(List.of(firstId), firstClaim.stream().map(m -> m.eventId()).toList());
+        assertTrue(unitOfWork.execute(() -> delivery.acknowledge(firstId, firstClaim.get(0).leaseToken(),
+                Instant.parse("2026-01-01T00:00:03Z"))));
+
+        var secondClaim = unitOfWork.execute(() -> delivery.claim("worker-b",
+                Instant.parse("2026-01-01T00:00:04Z"), Duration.ofMinutes(1), 10, 5));
+        assertEquals(List.of(secondId), secondClaim.stream().map(m -> m.eventId()).toList());
+    }
+
+    @Test
+    void unrelatedAggregatesCanBeClaimedInTheSameBatch() {
+        UUID firstAggregate = UUID.randomUUID();
+        UUID secondAggregate = UUID.randomUUID();
+        UUID firstId = insertAggregateEvent("tenant-a", firstAggregate, 1,
+                Instant.parse("2026-01-01T00:00:00Z"));
+        UUID secondId = insertAggregateEvent("tenant-a", secondAggregate, 1,
+                Instant.parse("2026-01-01T00:00:01Z"));
+
+        var claimed = unitOfWork.execute(() -> delivery.claim("worker-a",
+                Instant.parse("2026-01-01T00:00:02Z"), Duration.ofMinutes(1), 10, 5));
+
+        assertEquals(2, claimed.size());
+        assertEquals(Set.of(firstId, secondId), claimed.stream().map(m -> m.eventId()).collect(java.util.stream.Collectors.toSet()));
+    }
+
+    @Test
+    void deadLetteredPredecessorBlocksLaterAggregateEventsUntilReplay() {
+        UUID aggregateId = UUID.randomUUID();
+        UUID firstId = insertAggregateEvent("tenant-a", aggregateId, 1,
+                Instant.parse("2026-01-01T00:00:00Z"));
+        UUID secondId = insertAggregateEvent("tenant-a", aggregateId, 2,
+                Instant.parse("2026-01-01T00:00:01Z"));
+        var first = unitOfWork.execute(() -> delivery.claim("worker-a",
+                Instant.parse("2026-01-01T00:00:02Z"), Duration.ofSeconds(30), 1, 1)).get(0);
+        assertEquals(firstId, first.eventId());
+        assertTrue(unitOfWork.execute(() -> delivery.retry(firstId, first.leaseToken(),
+                Instant.parse("2026-01-01T00:01:00Z"), "terminal", Instant.parse("2026-01-01T00:00:03Z"), 1)));
+
+        assertTrue(unitOfWork.execute(() -> delivery.claim("worker-b",
+                Instant.parse("2026-01-01T00:02:00Z"), Duration.ofSeconds(30), 10, 5)).isEmpty());
+        assertEquals(1, attempts(secondId));
+    }
+
+    @Test
     void retryExhaustionMovesEventToDeadLetterAndReplayIsAuditedAtomically() throws Exception {
         UUID eventId = insertEvent("tenant-a");
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
@@ -194,20 +249,26 @@ class JdbcOutboxPostgresIntegrationTest {
     }
 
     private UUID insertEvent(String tenantId) {
+        return insertAggregateEvent(tenantId, UUID.randomUUID(), 1,
+                Instant.parse("2026-01-01T00:00:00Z"));
+    }
+
+    private UUID insertAggregateEvent(String tenantId, UUID aggregateId, long aggregateRevision, Instant occurredAt) {
         UUID eventId = UUID.randomUUID();
         String sql = """
                 INSERT INTO business_closing_outbox
                     (event_id, tenant_id, aggregate_type, aggregate_id, aggregate_revision,
                      event_type, schema_version, occurred_at, actor_reference,
                      correlation_id, causation_id, payload)
-                VALUES (?, ?, 'ClosingPeriod', ?, 1, 'ClosingPeriodOpened', 1, ?,
+                VALUES (?, ?, 'ClosingPeriod', ?, ?, 'ClosingPeriodOpened', 1, ?,
                         'integration-test', 'correlation-1', 'causation-1', '{}')
                 """;
         try (Connection connection = dataSource.getConnection(); PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setObject(1, eventId);
             statement.setString(2, tenantId);
-            statement.setObject(3, UUID.randomUUID());
-            statement.setObject(4, java.sql.Timestamp.from(Instant.parse("2026-01-01T00:00:00Z")));
+            statement.setObject(3, aggregateId);
+            statement.setLong(4, aggregateRevision);
+            statement.setObject(5, java.sql.Timestamp.from(occurredAt));
             statement.executeUpdate();
             return eventId;
         } catch (Exception failure) {

@@ -101,3 +101,19 @@ false heartbeat result means ownership has been lost and the transport must stop
 The application does not create a renewal thread or claim it can cancel a blocked
 synchronous publisher. Configure transport delivery deadlines and heartbeat cadence
 in the runtime/transport adapter, leaving enough lease margin for database latency.
+
+
+## Aggregate ordering and partition concurrency
+
+Claims are ordered within each aggregate stream by aggregate revision, then
+creation timestamp and event ID as deterministic tie-breakers. A later event is
+not claimable until every earlier event for the same tenant, aggregate type, and
+aggregate ID has been published. This remains true while a predecessor is leased,
+scheduled for retry, or dead-lettered. A dead-lettered predecessor therefore
+blocks its aggregate stream until an authorized replay succeeds; unrelated
+aggregates remain independently claimable by the same or other workers.
+
+This provides per-aggregate ordering without serializing the entire outbox.
+Workers may claim and publish unrelated aggregates concurrently. Consumers should
+still deduplicate by event ID and validate aggregate revision because delivery is
+at-least-once and downstream processing may be independently concurrent.
