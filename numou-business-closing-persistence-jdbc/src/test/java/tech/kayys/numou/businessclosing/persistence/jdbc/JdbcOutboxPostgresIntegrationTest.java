@@ -117,7 +117,7 @@ class JdbcOutboxPostgresIntegrationTest {
         var first = unitOfWork.execute(() -> delivery.claim("worker-a", firstTime,
                 Duration.ofSeconds(10), 1, 5)).get(0);
         var second = unitOfWork.execute(() -> delivery.claim("worker-b", firstTime.plusSeconds(11),
-                Duration.ofSeconds(10), 1, 5)).getFirst();
+                Duration.ofSeconds(10), 1, 5)).get(0);
 
         assertNotEquals(first.leaseToken(), second.leaseToken());
         assertFalse(unitOfWork.execute(() -> delivery.acknowledge(eventId, first.leaseToken(),
@@ -131,14 +131,14 @@ class JdbcOutboxPostgresIntegrationTest {
         UUID eventId = insertEvent("tenant-a");
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
         var message = unitOfWork.execute(() -> delivery.claim("worker-a", now,
-                Duration.ofSeconds(30), 1, 1)).getFirst();
+                Duration.ofSeconds(30), 1, 1)).get(0);
         assertTrue(unitOfWork.execute(() -> delivery.retry(eventId, message.leaseToken(),
                 now.plusSeconds(30), "broker unavailable", now.plusSeconds(1), 1)));
 
         var dead = unitOfWork.execute(() -> deadLetters.list("tenant-a", 10, 0));
         assertEquals(1, dead.size());
-        assertEquals(1, dead.getFirst().attempts());
-        assertEquals("broker unavailable", dead.getFirst().lastError());
+        assertEquals(1, dead.get(0).attempts());
+        assertEquals("broker unavailable", dead.get(0).lastError());
 
         assertTrue(unitOfWork.execute(() -> deadLetters.replay("tenant-a", eventId,
                 "operator-7", "Broker recovered", now.plusSeconds(60))));
@@ -156,11 +156,12 @@ class JdbcOutboxPostgresIntegrationTest {
         UUID eventId = insertEvent("tenant-a");
         Instant now = Instant.parse("2026-01-01T00:00:00Z");
         var message = unitOfWork.execute(() -> delivery.claim("worker-a", now,
-                Duration.ofSeconds(30), 1, 1)).getFirst();
+                Duration.ofSeconds(30), 1, 1)).get(0);
         assertTrue(unitOfWork.execute(() -> delivery.retry(eventId, message.leaseToken(),
                 now.plusSeconds(30), "terminal failure", now.plusSeconds(1), 1)));
 
-        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
             var first = executor.submit(() -> new JdbcUnitOfWork(dataSource).execute(() ->
                     new JdbcDeadLetterOutboxPort(new JdbcUnitOfWork(dataSource)).replay(
                             "tenant-a", eventId, "operator-a", "first request", now.plusSeconds(60))));
