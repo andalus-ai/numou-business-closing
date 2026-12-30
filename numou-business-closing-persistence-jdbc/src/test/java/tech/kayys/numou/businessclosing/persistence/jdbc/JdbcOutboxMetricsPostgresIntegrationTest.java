@@ -61,12 +61,12 @@ class JdbcOutboxMetricsPostgresIntegrationTest {
     @Test
     void reportsMutuallyExclusiveDeliveryStatesAndTenantIsolation() throws Exception {
         Instant now = Instant.parse("2026-12-30T00:00:00Z");
-        insert("tenant-a", now.minusSeconds(100), null, null, null); // pending
-        insert("tenant-a", now.minusSeconds(90), now.plusSeconds(60), UUID.randomUUID(), null); // leased
-        insert("tenant-a", now.minusSeconds(80), now.plusSeconds(120), null, null); // retry scheduled
-        insert("tenant-a", now.minusSeconds(70), null, null, now.minusSeconds(10)); // dead letter
-        insert("tenant-a", now.minusSeconds(60), now.minusSeconds(1), UUID.randomUUID(), null); // expired lease
-        insert("tenant-b", now.minusSeconds(50), null, null, null); // other tenant
+        insert("tenant-a", now.minusSeconds(100), now.minusSeconds(100), null, null, null); // pending
+        insert("tenant-a", now.minusSeconds(90), now.minusSeconds(90), now.plusSeconds(60), UUID.randomUUID(), null); // leased
+        insert("tenant-a", now.minusSeconds(80), now.plusSeconds(120), null, null, null); // retry scheduled
+        insert("tenant-a", now.minusSeconds(70), now.minusSeconds(70), null, null, now.minusSeconds(10)); // dead letter
+        insert("tenant-a", now.minusSeconds(60), now.minusSeconds(60), now.minusSeconds(1), UUID.randomUUID(), null); // expired lease
+        insert("tenant-b", now.minusSeconds(50), now.minusSeconds(50), null, null, null); // other tenant
 
         var result = unitOfWork.execute(() -> metrics.snapshot("tenant-a", now));
         assertEquals(1, result.pendingCount());
@@ -79,7 +79,8 @@ class JdbcOutboxMetricsPostgresIntegrationTest {
         assertEquals(now, result.observedAt());
     }
 
-    private void insert(String tenant, Instant created, Instant leaseUntil, UUID leaseToken, Instant deadAt) throws Exception {
+    private void insert(String tenant, Instant created, Instant availableAt,
+                        Instant leaseUntil, UUID leaseToken, Instant deadAt) throws Exception {
         String sql = """
                 INSERT INTO business_closing_outbox
                     (event_id, tenant_id, aggregate_type, aggregate_id, aggregate_revision,
@@ -96,7 +97,7 @@ class JdbcOutboxMetricsPostgresIntegrationTest {
             statement.setObject(3, UUID.randomUUID());
             statement.setObject(4, java.sql.Timestamp.from(created));
             statement.setTimestamp(5, java.sql.Timestamp.from(created));
-            statement.setTimestamp(6, java.sql.Timestamp.from(created));
+            statement.setTimestamp(6, java.sql.Timestamp.from(availableAt));
             statement.setObject(7, leaseToken);
             statement.setString(8, leaseToken == null ? null : "worker");
             statement.setTimestamp(9, leaseUntil == null ? null : java.sql.Timestamp.from(leaseUntil));
